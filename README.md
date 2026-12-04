@@ -11,6 +11,10 @@ Vía Libre es una aplicación móvil y web desarrollada en Flutter que conecta a
 El objetivo es reducir los tiempos de respuesta eliminando la reacción tardía al escuchar una sirena, dándole al conductor unos segundos de anticipación para reaccionar de forma segura.
 
 ---
+
+##Roles
+Franco Parraguez -- Project Manager
+Arlette Martínez -- Desarrollador 
 ## Innovación y Diferenciación frente a Waze
 
 A diferencia de plataformas como **Waze**, cuyo diseño se centra en la navegación GPS general y depende de reportes comunitarios estáticos ingresados manualmente por los usuarios, **Vía Libre** propone un paradigma automatizado y especializado en la seguridad vial y la respuesta crítica ante emergencias. En plataformas colaborativas tradicionales, un vehículo de emergencia en desplazamiento rara vez logra ser reportado con oportunidad debido a su alta velocidad y continuo cambio de ubicación, lo que deja al conductor particular expuesto únicamente a las sirenas y balizas físicas cuando la unidad ya se encuentra a escasos metros. En contraste, Vía Libre elimina la dependencia de terceros al conectar directamente la fuente de la emergencia con la ciudadanía: el conductor de la unidad (SAMU, Bomberos o Carabineros) activa una baliza digital que transmite su telemetría GPS segundo a segundo (1 Hz), automatizando por completo la detección y el aviso preventivo en ruta.
