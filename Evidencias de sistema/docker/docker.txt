@@ -1,0 +1,3 @@
+Justificación
+
+No se incorporó Docker en Vía Libre debido a que el sistema adopta una arquitectura 100 % serverless (BaaS) sobre Firebase y APIs de Google Maps, por lo que no posee un backend propio ni bases de datos autogestionadas que requieran orquestación de contenedores. Además, el núcleo operativo de la plataforma corresponde a una aplicación móvil nativa (Android/iOS) que no se ejecuta sobre Docker. Por su parte, el panel de administración en Flutter Web genera únicamente archivos estáticos; estos se despliegan de manera más simple, económica y segura mediante Firebase Hosting, obteniendo CDN global y HTTPS automático (requisito para la geolocalización en navegadores). Dockerizar representa una sobreingeniería que no responde a las necesidades del proyecto.
