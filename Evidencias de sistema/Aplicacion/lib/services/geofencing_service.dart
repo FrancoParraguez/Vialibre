@@ -7,12 +7,14 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_database/firebase_database.dart';
 import '../core/constants.dart';
 import '../models/location_model.dart';
 
 class GeofencingService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   // ── Constantes de filtrado de datos GPS (spec R5.5 / R5.6) ───
   /// Antigüedad máxima aceptable de un dato GPS (ms). Datos más viejos
@@ -162,6 +164,22 @@ class GeofencingService {
         return const GeofenceEvent(enRadio: false, radio: 0, distancia: 0);
       }
 
+      // Soporte de Simulacro Global (broadcast a todos los usuarios conectados):
+      // Si el id codifica broadcast_sim_<distancia>, forzar alerta independientemente
+      // de la ubicación geográfica del usuario particular.
+      if (emergLoc.id.startsWith('broadcast_sim_')) {
+        final simDist =
+            double.tryParse(emergLoc.id.replaceFirst('broadcast_sim_', '')) ??
+                150.0;
+        const simRadio = 400.0;
+        return GeofenceEvent(
+          enRadio: simDist <= simRadio,
+          radio: simRadio,
+          distancia: simDist,
+          emergencyLocation: emergLoc,
+        );
+      }
+
       final radio = calcularRadioAlerta(
         velocidadEmergenciaKmh: emergLoc.speedKmh,
         velocidadParticularKmh: particularLocation.speedKmh > 0
@@ -186,27 +204,81 @@ class GeofencingService {
   }
 
   // ── Obtener todas las emergencias activas ─────────────────────
-  /// Devuelve los driver_uids de todas las emergencias activas.
+  /// Devuelve los driver_uids de todas las emergencias activas,
+  /// combinando Firebase Realtime Database y Cloud Firestore (locations)
+  /// como respaldo en tiempo real.
   Stream<List<String>> watchActiveEmergencyVehicleIds() {
-    return _db
+    final controller = StreamController<List<String>>();
+    Set<String> rtdbIds = {};
+    Set<String> firestoreIds = {};
+
+    void emitCombined() {
+      if (!controller.isClosed) {
+        controller.add({...rtdbIds, ...firestoreIds}.toList());
+      }
+    }
+
+    final rtdbSub = _db
         .ref(AppConstants.rtdbActiveEmergencies)
         .onValue
-        .map((event) {
+        .listen((event) {
       final data = event.snapshot.value;
-      if (data == null) return <String>[];
-      return (data as Map).keys.map((k) => k.toString()).toList();
+      if (data == null) {
+        rtdbIds = {};
+      } else {
+        rtdbIds = (data as Map).keys.map((k) => k.toString()).toSet();
+      }
+      emitCombined();
+    }, onError: (_) {
+      rtdbIds = {};
+      emitCombined();
     });
+
+    final fsSub = _firestore
+        .collection(AppConstants.colLocations)
+        .snapshots()
+        .listen((snap) {
+      firestoreIds = snap.docs.map((d) => d.id).toSet();
+      emitCombined();
+    }, onError: (_) {
+      firestoreIds = {};
+      emitCombined();
+    });
+
+    controller.onCancel = () {
+      rtdbSub.cancel();
+      fsSub.cancel();
+    };
+
+    return controller.stream;
   }
 
   // ── Escuchar ubicación de emergencia con fallback ─────────────
-  /// Intenta leer current_location del nodo active_emergencies (formato
-  /// task2.md). Si no existe, hace fallback a active_locations (formato
-  /// legacy de LocationService).
+  /// Intenta leer current_location del nodo active_emergencies (RTDB),
+  /// con fallback automático a active_locations (RTDB) y a la colección
+  /// locations/{driverUid} de Cloud Firestore.
   Stream<LocationModel?> watchEmergencyLocationV2(String driverUid) {
     final controller = StreamController<LocationModel?>();
     bool usingFallback = false;
 
-    // Listener principal: active_emergencies/{uid}/current_location
+    LocationModel parseLocationMap(Map<String, dynamic> map) {
+      final isBroadcast = map['broadcast'] == true || driverUid == 'simulacro_global';
+      final simDist = (map['simulated_distance'] as num?)?.toDouble() ?? 150.0;
+      return LocationModel(
+        id: isBroadcast
+            ? 'broadcast_sim_${simDist.toStringAsFixed(0)}'
+            : (map['id'] as String? ?? 'emergency_$driverUid'),
+        ownerId: map['owner_id'] as String? ?? driverUid,
+        lat: (map['lat'] as num).toDouble(),
+        lng: (map['lng'] as num).toDouble(),
+        speedKmh: (map['speed_kmh'] as num?)?.toDouble() ?? 80.0,
+        heading: (map['heading'] as num?)?.toDouble(),
+        accuracy: (map['accuracy'] as num?)?.toDouble(),
+        timestamp: DateTime.now(),
+      );
+    }
+
+    // Listener principal: active_emergencies/{uid}/current_location (RTDB)
     final mainSub = _db
         .ref(
             '${AppConstants.rtdbActiveEmergencies}/$driverUid/current_location')
@@ -216,53 +288,45 @@ class GeofencingService {
       if (data != null) {
         usingFallback = false;
         final map = Map<String, dynamic>.from(data as Map);
-        controller.add(LocationModel(
-          id: 'emergency_$driverUid',
-          ownerId: driverUid,
-          lat: (map['lat'] as num).toDouble(),
-          lng: (map['lng'] as num).toDouble(),
-          speedKmh: (map['speed_kmh'] as num?)?.toDouble() ?? 0.0,
-          heading: (map['heading'] as num?)?.toDouble(),
-          timestamp: DateTime.now(),
-        ));
+        controller.add(parseLocationMap(map));
       } else if (!usingFallback) {
-        // current_location es null → activar fallback
         usingFallback = true;
-        controller.add(null);
       }
+    }, onError: (_) {
+      usingFallback = true;
     });
 
-    // Listener fallback: active_locations/{uid} (vía LocationService)
+    // Listener fallback 1: active_locations/{uid} (RTDB)
     final fallbackSub = _db
         .ref('${AppConstants.rtdbActiveLocations}/$driverUid')
         .onValue
         .listen((event) {
-      // Solo emitir del fallback si el principal no tiene datos
       if (usingFallback) {
         final data = event.snapshot.value;
-        if (data == null) {
-          controller.add(null);
-          return;
+        if (data != null) {
+          final map = Map<String, dynamic>.from(data as Map);
+          controller.add(parseLocationMap(map));
         }
-        final map = Map<String, dynamic>.from(data as Map);
-        controller.add(LocationModel(
-          id: map['id'] as String? ?? 'loc_$driverUid',
-          ownerId: map['owner_id'] as String? ?? driverUid,
-          lat: (map['lat'] as num).toDouble(),
-          lng: (map['lng'] as num).toDouble(),
-          speedKmh: (map['speed_kmh'] as num).toDouble(),
-          heading: (map['heading'] as num?)?.toDouble(),
-          accuracy: (map['accuracy'] as num?)?.toDouble(),
-          timestamp: map['timestamp'] != null
-              ? DateTime.parse(map['timestamp'] as String)
-              : DateTime.now(),
-        ));
       }
-    });
+    }, onError: (_) {});
+
+    // Listener fallback 2: locations/{uid} (Cloud Firestore en tiempo real)
+    final fsSub = _firestore
+        .collection(AppConstants.colLocations)
+        .doc(driverUid)
+        .snapshots()
+        .listen((doc) {
+      if (doc.exists && doc.data() != null) {
+        controller.add(parseLocationMap(doc.data()!));
+      } else if (usingFallback) {
+        controller.add(null);
+      }
+    }, onError: (_) {});
 
     controller.onCancel = () {
       mainSub.cancel();
       fallbackSub.cancel();
+      fsSub.cancel();
     };
 
     return controller.stream;

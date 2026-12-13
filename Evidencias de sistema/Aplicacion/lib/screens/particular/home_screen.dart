@@ -17,6 +17,7 @@ import '../../services/auth_service.dart';
 import '../../services/location_service.dart';
 import '../../services/geofencing_service.dart';
 import '../../services/notification_service.dart';
+import '../../services/alert_sound_service.dart';
 import '../../services/monitoring_controller.dart';
 import '../../services/permission_status_service.dart';
 import '../../services/permission_service.dart';
@@ -40,6 +41,7 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
   final _locationSvc = LocationService();
   final _geofenceSvc = GeofencingService();
   final _notifSvc    = NotificationService();
+  final _alertSoundSvc = AlertSoundService();
 
   // ── Nuevos: MonitoringController y PermissionStatusService ────
   late final MonitoringController _monitoringCtrl;
@@ -120,13 +122,20 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
       await _authSvc.ensureAnonymousSession();
     }
 
-    // Escuchar cambios de readiness para actualizar la UI
-    _readinessSub = _permissionStatusSvc.readinessStream.listen((s) {
+    // Escuchar cambios de readiness para actualizar la UI y activar GPS cuando se conceda
+    _readinessSub = _permissionStatusSvc.readinessStream.listen((s) async {
       if (mounted) setState(() => _readiness = s);
+      if (s.locationRealtime == ItemStatus.ok &&
+          _monitoringCtrl.state == MonitoringState.sinPermisos) {
+        await _monitoringCtrl.initialize();
+        await _monitoringCtrl.startMonitoring();
+      }
     });
     _permissionStatusSvc.startWatching();
 
-    // Inicializar el controlador (evalúa permisos)
+    // Evaluar estado inicial de permisos y arrancar el controlador de monitoreo
+    final initialReadiness = await _permissionStatusSvc.evaluate();
+    if (mounted) setState(() => _readiness = initialReadiness);
     await _monitoringCtrl.initialize();
 
     // Escuchar cambios de estado del monitoreo para refrescar la UI
@@ -150,10 +159,8 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
         .watchActiveEmergencyVehicleIds()
         .listen(_onActiveEmergenciesChanged);
 
-    // Arrancar el monitoreo si los permisos ya están listos
-    if (_readiness.isReady) {
-      await _monitoringCtrl.startMonitoring();
-    }
+    // Arrancar siempre el monitoreo para escuchar emergencias activas y alertas globales
+    await _monitoringCtrl.startMonitoring();
   }
 
   // ── Reacciona a cambios de estado del MonitoringController ────
@@ -169,6 +176,8 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
               _radioAlerta != null &&
               _distanciaAlerta! <= _radioAlerta! * 0.3;
           _nivelAlerta = esCritico ? AlertLevel.critical : AlertLevel.anticipation;
+          // Inicia aviso sonoro suave e intermitente cada 3s (sin vibración)
+          _alertSoundSvc.start(intervaloSegundos: 3);
 
         case MonitoringState.monitoreando:
         case MonitoringState.listo:
@@ -177,6 +186,8 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
           _distanciaAlerta = null;
           _radioAlerta     = null;
           _nivelAlerta     = AlertLevel.anticipation;
+          // Detiene el aviso sonoro inmediatamente al salir del radio
+          _alertSoundSvc.stop();
       }
     });
   }
@@ -191,14 +202,15 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
       return;
     }
 
-    final vehicleId = vehicleIds.first;
-    if (_miUbicacion == null) return;
+    final vehicleId = vehicleIds.contains('simulacro_global')
+        ? 'simulacro_global'
+        : vehicleIds.first;
 
     final particularLoc = LocationModel(
       id: 'map_tmp',
       ownerId: _user?.uid ?? '',
-      lat: _miUbicacion!.latitude,
-      lng: _miUbicacion!.longitude,
+      lat: _miUbicacion?.latitude ?? -33.0472,
+      lng: _miUbicacion?.longitude ?? -71.6127,
       speedKmh: _miVelocidadKmh,
       timestamp: DateTime.now(),
     );
@@ -325,6 +337,7 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
 
     _permissionStatusSvc.stopWatching();
     _monitoringCtrl.stopMonitoring();
+    _alertSoundSvc.stop();
     await _locationSvc.stopStream();
     await _notifSvc.cancelarAlertas();
 
@@ -599,6 +612,7 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
     _geofenceSub?.cancel();
     _emergencyIdsSub?.cancel();
     _permissionStatusSvc.stopWatching();
+    _alertSoundSvc.dispose();
     _monitoringCtrl.dispose();
     _locationSvc.dispose();
     super.dispose();

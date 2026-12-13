@@ -8,6 +8,7 @@
 
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
 import 'package:geolocator/geolocator.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -17,6 +18,7 @@ import '../models/location_model.dart';
 
 class LocationService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   // ── Stream compartido (broadcast) ─────────────────────────────
   // Un único listener al GPS nativo; múltiples consumidores de la app.
@@ -50,7 +52,7 @@ class LocationService {
         // Distribuir a todos los consumidores del broadcast
         if (!_posCtrl.isClosed) _posCtrl.add(pos);
 
-        // Publicar en RTDB solo si hay una emergencia activa
+        // Publicar en RTDB y Firestore (locations) solo si hay una emergencia activa
         final ownerId = _publishingOwnerId;
         if (ownerId != null) {
           final location = LocationModel(
@@ -63,9 +65,16 @@ class LocationService {
             accuracy: pos.accuracy,
             timestamp: DateTime.now(),
           );
+          final map = location.toMap();
           _db
               .ref('${AppConstants.rtdbActiveLocations}/$ownerId')
-              .set(location.toMap());
+              .set(map)
+              .catchError((_) {});
+          _firestore
+              .collection(AppConstants.colLocations)
+              .doc(ownerId)
+              .set(map)
+              .catchError((_) {});
         }
       },
       onError: (dynamic e) => debugPrint('[LocationService] GPS stream error: $e'),
@@ -98,7 +107,7 @@ class LocationService {
 
   // ── Detener publicación a RTDB y liberar WakeLock de emergencia ──
   /// Sincrónico a propósito: no hace await sobre nada que pueda colgar.
-  /// El nodo de RTDB se elimina en segundo plano.
+  /// El nodo de RTDB y Firestore se elimina en segundo plano.
   void stopPublishingLocation(String ownerId) {
     _publishingOwnerId = null;
     debugPrint('[LocationService] Detenida publicación para $ownerId');
@@ -106,12 +115,19 @@ class LocationService {
       // Bajar de modo foreground-service con WakeLock a GPS normal de pantalla
       startStream(enableBackground: false);
     }
-    // Limpiar nodo RTDB en background (fire-and-forget)
+    // Limpiar nodo RTDB y Firestore en background (fire-and-forget)
     _db
         .ref('${AppConstants.rtdbActiveLocations}/$ownerId')
         .remove()
         .catchError((dynamic e) {
       debugPrint('[LocationService] RTDB remove error: $e');
+    });
+    _firestore
+        .collection(AppConstants.colLocations)
+        .doc(ownerId)
+        .delete()
+        .catchError((dynamic e) {
+      debugPrint('[LocationService] Firestore remove error: $e');
     });
   }
 

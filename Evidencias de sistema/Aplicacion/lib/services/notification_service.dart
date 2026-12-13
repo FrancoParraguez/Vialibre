@@ -1,8 +1,6 @@
 // lib/services/notification_service.dart
 // Gestiona notificaciones push (FCM) y notificaciones locales para alertas hands-free.
 
-import 'package:flutter/painting.dart' show Color;
-
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -22,7 +20,7 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
-  static const _alertChannelId = 'via_libre_alerts';
+  static const _alertChannelId = 'via_libre_alerts_v2';
   static const _alertChannelName = 'Alertas de Emergencia';
 
   // ── Inicialización ────────────────────────────────────────────
@@ -37,14 +35,15 @@ class NotificationService {
       );
     }
 
-    // Canal Android de alta prioridad
+    // Canal Android de alta prioridad (sonido sutil chime, sin vibración)
     if (!kIsWeb) {
       const androidChannel = AndroidNotificationChannel(
         _alertChannelId,
         _alertChannelName,
         importance: Importance.max,
         playSound: true,
-        enableVibration: true,
+        enableVibration: false,
+        sound: RawResourceAndroidNotificationSound('chime'),
       );
 
       await _localNotifications
@@ -122,7 +121,8 @@ class NotificationService {
         importance: Importance.max,
         priority: Priority.high,
         playSound: true,
-        enableVibration: true,
+        enableVibration: false,
+        sound: RawResourceAndroidNotificationSound('chime'),
         fullScreenIntent: true, // muestra en pantalla aunque esté bloqueada
         icon: '@mipmap/ic_launcher',
         color: AppColors.alertCritical, // alertCritical del spec Pulso
@@ -131,7 +131,8 @@ class NotificationService {
         presentAlert: true,
         presentBadge: true,
         presentSound: true,
-        interruptionLevel: InterruptionLevel.critical,
+        sound: 'chime.wav',
+        interruptionLevel: InterruptionLevel.timeSensitive,
       ),
     );
 

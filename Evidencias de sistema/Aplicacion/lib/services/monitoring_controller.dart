@@ -17,6 +17,7 @@ import 'geofencing_service.dart';
 import 'location_service.dart';
 import 'notification_service.dart';
 import 'permission_status_service.dart';
+import 'readiness_state.dart';
 
 // ── Estados del monitoreo ─────────────────────────────────────────
 enum MonitoringState {
@@ -76,43 +77,41 @@ class MonitoringController {
 
   // ── initialize ───────────────────────────────────────────────
   /// Evalúa el estado de permisos y establece el estado inicial.
-  /// Debe llamarse una vez antes de [startMonitoring].
+  /// Permite iniciar monitoreo con ubicación en primer plano o para alertas
+  /// globales en pantalla incluso mientras se completan permisos opcionales.
   Future<void> initialize() async {
     final readiness = await _permissionStatusSvc.evaluate();
+    final canMonitor =
+        readiness.locationRealtime == ItemStatus.ok || readiness.isReady;
     _setState(
-      readiness.isReady ? MonitoringState.listo : MonitoringState.sinPermisos,
+      canMonitor ? MonitoringState.listo : MonitoringState.sinPermisos,
     );
     debugPrint('[MonitoringController] initialize() → $_state');
   }
 
   // ── startMonitoring ──────────────────────────────────────────
-  /// Activa el GPS y escucha emergencias activas.
-  ///
-  /// Precondición: [initialize] debe haber establecido el estado [listo].
-  /// Si el estado es [sinPermisos], este método retorna sin hacer nada.
+  /// Activa el GPS (si hay permisos de ubicación) y escucha emergencias activas.
   Future<void> startMonitoring() async {
-    if (_state == MonitoringState.sinPermisos) {
-      debugPrint('[MonitoringController] startMonitoring() ignorado: sinPermisos');
-      return;
-    }
     if (_state == MonitoringState.monitoreando ||
         _state == MonitoringState.alertando) {
       debugPrint('[MonitoringController] startMonitoring() ya activo');
       return;
     }
 
-    // Arrancar stream GPS compartido (el particular NO publica, R7.1)
-    await _locationSvc.startStream();
-
-    // Suscribir al stream GPS para mantener _particularLocation en memoria
-    _posSub = _locationSvc.positionStream.listen(_onPosition);
-
-    // Suscribir a las emergencias activas en RTDB
+    // Suscribir siempre a las emergencias activas en RTDB / Firestore
+    await _emergencyIdsSub?.cancel();
     _emergencyIdsSub = _geofenceSvc
         .watchActiveEmergencyVehicleIds()
         .listen(_onActiveEmergenciesChanged);
 
-    _setState(MonitoringState.monitoreando);
+    // Arrancar stream GPS compartido si hay permiso de ubicación (el particular NO publica, R7.1)
+    if (_state != MonitoringState.sinPermisos) {
+      await _locationSvc.startStream();
+      await _posSub?.cancel();
+      _posSub = _locationSvc.positionStream.listen(_onPosition);
+      _setState(MonitoringState.monitoreando);
+    }
+
     debugPrint('[MonitoringController] Monitoreo iniciado');
   }
 
@@ -187,17 +186,15 @@ class MonitoringController {
       return;
     }
 
-    // Monitorear la primera emergencia activa.
-    // Cuando tengamos la posición, el stream se actualizará en cada tick.
-    final vehicleId = vehicleIds.first;
+    // Priorizar alerta global de simulacro si existe; de lo contrario la primera activa.
+    final vehicleId = vehicleIds.contains('simulacro_global')
+        ? 'simulacro_global'
+        : vehicleIds.first;
     _suscribirGeofence(vehicleId);
   }
 
   /// Suscribe al stream de geofence para el vehículo dado.
   void _suscribirGeofence(String vehicleId) {
-    // Si todavía no tenemos posición, usamos un stub para que el stream
-    // arranque y reemplazamos en el primer tick de GPS real.
-    // El guard en _onGeofenceEvent maneja `_particularLocation == null`.
     final particularLoc = _particularLocation ??
         LocationModel(
           id: 'stub',
@@ -218,23 +215,53 @@ class MonitoringController {
 
   /// Procesa cada evento de geofencing.
   void _onGeofenceEvent(GeofenceEvent event) {
-    // Guard: no evaluar hasta tener al menos una posición real del conductor.
-    if (_particularLocation == null) return;
+    final isBroadcastSim =
+        event.emergencyLocation?.id.startsWith('broadcast_sim_') ?? false;
+
+    // Guard: para emergencias normales, esperar posición real del conductor;
+    // para simulacro global (broadcast), alertar a cualquier usuario conectado
+    // aunque esté bajo techo sin fix GPS o en otras coordenadas.
+    if (!isBroadcastSim && _particularLocation == null) return;
+
+    // Si es emergencia real y el conductor ya tiene nueva posición en memoria,
+    // recalcular distancia y radio con la posición más reciente del particular.
+    double distancia = event.distancia;
+    double radio = event.radio;
+    bool enRadio = event.enRadio;
+
+    if (!isBroadcastSim &&
+        _particularLocation != null &&
+        event.emergencyLocation != null) {
+      final emergLoc = event.emergencyLocation!;
+      radio = GeofencingService.calcularRadioAlerta(
+        velocidadEmergenciaKmh: emergLoc.speedKmh,
+        velocidadParticularKmh: _particularLocation!.speedKmh > 0
+            ? _particularLocation!.speedKmh
+            : 40.0,
+      );
+      distancia = GeofencingService.distanciaMetros(
+        lat1: emergLoc.lat,
+        lng1: emergLoc.lng,
+        lat2: _particularLocation!.lat,
+        lng2: _particularLocation!.lng,
+      );
+      enRadio = distancia <= radio;
+    }
 
     // Acumular muestra de distancia (máx. _maxMuestras)
-    _distanciasMuestras.add(event.distancia);
+    _distanciasMuestras.add(distancia);
     if (_distanciasMuestras.length > _maxMuestras) {
       _distanciasMuestras.removeAt(0);
     }
 
     // Actualizar telemetría pública
-    distanciaActual = event.distancia;
-    radioActual = event.radio;
+    distanciaActual = distancia;
+    radioActual = radio;
 
     // Evaluar tendencia e histéresis
     final result = GeofencingService.evaluarProximidad(
       distancias: List<double>.from(_distanciasMuestras),
-      umbral: event.radio,
+      umbral: radio,
       yaAlertado: _yaAlertado,
     );
 
@@ -242,14 +269,14 @@ class MonitoringController {
       _notifSvc.mostrarAlertaEmergencia(
         titulo: '🚨 Vía Libre — Emergencia cercana',
         cuerpo:
-            'Vehículo de emergencia a ${event.distancia.toStringAsFixed(0)} m. '
+            'Vehículo de emergencia a ${distancia.toStringAsFixed(0)} m. '
             'Cede el paso.',
       );
       _yaAlertado = true;
-      _setState(MonitoringState.alertando);
+      _setState(MonitoringState.alertando, forceEmit: true);
       debugPrint(
-        '[MonitoringController] ALERTA → ${event.distancia.toStringAsFixed(0)} m '
-        '/ radio ${event.radio.toStringAsFixed(0)} m',
+        '[MonitoringController] ALERTA → ${distancia.toStringAsFixed(0)} m '
+        '/ radio ${radio.toStringAsFixed(0)} m',
       );
       return;
     }
@@ -267,16 +294,19 @@ class MonitoringController {
     // También manejar el caso simple (sin tendencia completa) cuando
     // el evento indica explícitamente que estamos dentro del radio y
     // todavía no teníamos suficientes muestras para la tendencia.
-    if (event.enRadio && !_yaAlertado) {
+    if (enRadio && !_yaAlertado) {
       _notifSvc.mostrarAlertaEmergencia(
         titulo: '🚨 Vía Libre — Emergencia cercana',
         cuerpo:
-            'Vehículo de emergencia a ${event.distancia.toStringAsFixed(0)} m. '
+            'Vehículo de emergencia a ${distancia.toStringAsFixed(0)} m. '
             'Cede el paso.',
       );
       _yaAlertado = true;
-      _setState(MonitoringState.alertando);
-    } else if (!event.enRadio && _state == MonitoringState.alertando) {
+      _setState(MonitoringState.alertando, forceEmit: true);
+    } else if (enRadio && _yaAlertado && _state == MonitoringState.alertando) {
+      // Emitir actualización de distancia para refrescar el AlertOverlay en tiempo real
+      _setState(MonitoringState.alertando, forceEmit: true);
+    } else if (!enRadio && _state == MonitoringState.alertando) {
       _notifSvc.cancelarAlertas();
       _yaAlertado = false;
       distanciaActual = null;
@@ -286,8 +316,8 @@ class MonitoringController {
   }
 
   // ── Helper: cambiar estado y emitir en stream ─────────────────
-  void _setState(MonitoringState newState) {
-    if (_state == newState) return;
+  void _setState(MonitoringState newState, {bool forceEmit = false}) {
+    if (_state == newState && !forceEmit) return;
     _state = newState;
     if (!_stateCtrl.isClosed) {
       _stateCtrl.add(_state);
