@@ -87,77 +87,117 @@ class _AlertOverlayState extends State<AlertOverlay>
     final bgColor    = level.color;
     final fgColor    = level.onColor;
     final haloColor  = bgColor.withValues(alpha: 0.35);
+    final isCritical = level == AlertLevel.critical;
+    final accionTexto = isCritical
+        ? 'ORÍLLATE A LA DERECHA AHORA'
+        : 'MUÉVETE A LA DERECHA';
 
-    return Positioned(
+    return Semantics(
       key: key,
-      top: 0,
-      left: 0,
-      right: 0,
-      child: Semantics(
-        label: '${level.label}. ${_subtitulo()}',
-        liveRegion: true,
-        child: AnimatedBuilder(
-          animation: _haloCtrl,
-          builder: (context, child) {
-            return Container(
-              margin: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(16),
-                // Halo pulsante como sombra exterior (spec: no animar fondo completo)
-                boxShadow: [
-                  BoxShadow(
-                    color: haloColor.withValues(alpha: _haloOpacity.value),
-                    blurRadius: 24 + 24 * _haloRadius.value,
-                    spreadRadius: 4 + 8 * _haloRadius.value,
-                  ),
-                ],
-              ),
-              child: child,
-            );
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      label: '${level.label}. $accionTexto. ${_subtitulo()}',
+      liveRegion: true,
+      child: AnimatedBuilder(
+        animation: _haloCtrl,
+        builder: (context, child) {
+          return Container(
+            margin: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: bgColor,
               borderRadius: BorderRadius.circular(16),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                // Ícono grande (mín. 64 dp del spec)
-                Icon(level.icon, color: fgColor, size: 64),
-                const SizedBox(width: 16),
-
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Título: mínimo 28 sp en negrita
-                      Text(
-                        level.label.toUpperCase(),
-                        style: TextStyle(
-                          color: fgColor,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 28,
-                          letterSpacing: 0.5,
-                          height: 1.1,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        _subtitulo(),
-                        style: TextStyle(
-                          color: fgColor.withValues(alpha: 0.85),
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
+              // Halo pulsante como sombra exterior (spec: no animar fondo completo)
+              boxShadow: [
+                BoxShadow(
+                  color: haloColor.withValues(alpha: _haloOpacity.value),
+                  blurRadius: 24 + 24 * _haloRadius.value,
+                  spreadRadius: 4 + 8 * _haloRadius.value,
                 ),
               ],
             ),
+            child: child,
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  // Ícono grande (mín. 64 dp del spec)
+                  Icon(level.icon, color: fgColor, size: 64),
+                  const SizedBox(width: 16),
+
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Título: mínimo 28 sp en negrita
+                        Text(
+                          level.label.toUpperCase(),
+                          style: TextStyle(
+                            color: fgColor,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 28,
+                            letterSpacing: 0.5,
+                            height: 1.1,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _subtitulo(),
+                          style: TextStyle(
+                            color: fgColor.withValues(alpha: 0.9),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: fgColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: fgColor.withValues(alpha: 0.35),
+                    width: 1.5,
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.turn_right_rounded,
+                      color: fgColor,
+                      size: 28,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        accionTexto,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: fgColor,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -169,7 +209,7 @@ class _AlertOverlayState extends State<AlertOverlay>
 
     if (widget.distanciaMetros != null) {
       final dist = widget.distanciaMetros!.toStringAsFixed(0);
-      parts.add('~$dist m');
+      parts.add('a ~$dist m');
     }
     if (widget.direccion != null) {
       parts.add(widget.direccion!);
