@@ -260,6 +260,16 @@ class GeofencingService {
   Stream<LocationModel?> watchEmergencyLocationV2(String driverUid) {
     final controller = StreamController<LocationModel?>();
     bool usingFallback = false;
+    bool hasLiveRtdb = false;
+
+    DateTime parseTimestamp(dynamic raw) {
+      if (raw is Timestamp) return raw.toDate();
+      if (raw is String) {
+        return DateTime.tryParse(raw) ?? DateTime.fromMillisecondsSinceEpoch(0);
+      }
+      if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+      return DateTime.now();
+    }
 
     LocationModel parseLocationMap(Map<String, dynamic> map) {
       final isBroadcast = map['broadcast'] == true || driverUid == 'simulacro_global';
@@ -274,7 +284,7 @@ class GeofencingService {
         speedKmh: (map['speed_kmh'] as num?)?.toDouble() ?? 80.0,
         heading: (map['heading'] as num?)?.toDouble(),
         accuracy: (map['accuracy'] as num?)?.toDouble(),
-        timestamp: DateTime.now(),
+        timestamp: parseTimestamp(map['timestamp']),
       );
     }
 
@@ -287,12 +297,17 @@ class GeofencingService {
       final data = event.snapshot.value;
       if (data != null) {
         usingFallback = false;
+        hasLiveRtdb = true;
         final map = Map<String, dynamic>.from(data as Map);
         controller.add(parseLocationMap(map));
-      } else if (!usingFallback) {
-        usingFallback = true;
+      } else {
+        hasLiveRtdb = false;
+        if (!usingFallback) {
+          usingFallback = true;
+        }
       }
     }, onError: (_) {
+      hasLiveRtdb = false;
       usingFallback = true;
     });
 
@@ -318,7 +333,9 @@ class GeofencingService {
         .listen((doc) {
       if (doc.exists && doc.data() != null) {
         controller.add(parseLocationMap(doc.data()!));
-      } else if (usingFallback) {
+      } else if (!hasLiveRtdb) {
+        // Si el documento se eliminó en Firestore y RTDB no está activo,
+        // emitir null de inmediato para limpiar la alerta en pantalla.
         controller.add(null);
       }
     }, onError: (_) {});

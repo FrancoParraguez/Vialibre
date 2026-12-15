@@ -515,10 +515,11 @@ class _EmergencyScreenState extends State<EmergencyScreen>
 
   Future<void> _publishEmergencyStart(LatLng origin) async {
     if (_user == null) return;
+    final nowIso = DateTime.now().toIso8601String();
     final payload = <String, dynamic>{
       'vehicle_id':           _vehicle?.patente ?? _user!.uid,
       'driver_uid':           _user!.uid,
-      'timestamp_inicio':     DateTime.now().toIso8601String(),
+      'timestamp_inicio':     nowIso,
       'has_fixed_destination': _hasFixedDestination,
       if (_hasFixedDestination && _destino != null)
         'destination': {
@@ -531,11 +532,37 @@ class _EmergencyScreenState extends State<EmergencyScreen>
         'lng':       origin.longitude,
         'speed_kmh': _velocidadKmh.round(),
         'heading':   _heading,
+        'timestamp': nowIso,
       },
     };
-    await _rtdb
-        .ref('${AppConstants.rtdbActiveEmergencies}/${_user!.uid}')
-        .set(payload);
+
+    // Publicar posición inicial en Firestore para alertar de inmediato
+    // sin esperar al primer desplazamiento de 5 m del stream GPS.
+    await _firestore
+        .collection(AppConstants.colLocations)
+        .doc(_user!.uid)
+        .set({
+      'id':        const Uuid().v4(),
+      'owner_id':  _user!.uid,
+      'lat':       origin.latitude,
+      'lng':       origin.longitude,
+      'speed_kmh': _velocidadKmh.clamp(0.0, 200.0),
+      'heading':   _heading,
+      'accuracy':  5.0,
+      'timestamp': nowIso,
+    }).catchError((dynamic e) {
+      debugPrint('[EmergencyScreen] Firestore initial location error: $e');
+    });
+
+    // Publicar en RTDB en best-effort (no bloquear si la instancia RTDB no está activa)
+    try {
+      await _rtdb
+          .ref('${AppConstants.rtdbActiveEmergencies}/${_user!.uid}')
+          .set(payload)
+          .timeout(const Duration(seconds: 3));
+    } catch (e) {
+      debugPrint('[EmergencyScreen] RTDB publish start omitido: $e');
+    }
   }
 
   // ── Desactivar emergencia ─────────────────────────────────────

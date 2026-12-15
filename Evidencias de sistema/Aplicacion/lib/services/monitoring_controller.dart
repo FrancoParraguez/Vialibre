@@ -70,6 +70,14 @@ class MonitoringController {
   /// Indica si ya se disparó una alerta para la emergencia activa.
   bool _yaAlertado = false;
 
+  /// ID del vehículo de emergencia al que estamos suscritos actualmente.
+  String? _activeVehicleId;
+
+  /// Temporizador de seguridad: limpia la alerta si dejan de llegar
+  /// actualizaciones válidas (evita que quede pegada por desconexión o borrado).
+  Timer? _alertWatchdog;
+  static const Duration _alertWatchdogTimeout = Duration(seconds: 6);
+
   // ── Suscripciones activas ─────────────────────────────────────
   StreamSubscription<Position>? _posSub;
   StreamSubscription<List<String>>? _emergencyIdsSub;
@@ -118,6 +126,9 @@ class MonitoringController {
   // ── stopMonitoring ────────────────────────────────────────────
   /// Detiene el monitoreo, apaga el stream GPS nativo y cancela todas las suscripciones.
   void stopMonitoring() {
+    _alertWatchdog?.cancel();
+    _alertWatchdog = null;
+    _activeVehicleId = null;
     _posSub?.cancel();
     _posSub = null;
     _geofenceSub?.cancel();
@@ -166,23 +177,12 @@ class MonitoringController {
 
   /// Reacciona a cambios en la lista de emergencias activas.
   void _onActiveEmergenciesChanged(List<String> vehicleIds) {
-    // Cancelar el geofence anterior
-    _geofenceSub?.cancel();
-    _geofenceSub = null;
-    _distanciasMuestras.clear();
-
     if (vehicleIds.isEmpty) {
-      // No hay emergencias — limpiar alertas si las había
-      if (_state == MonitoringState.alertando) {
-        _notifSvc.cancelarAlertas();
-      }
-      _yaAlertado = false;
-      distanciaActual = null;
-      radioActual = null;
-      if (_state == MonitoringState.alertando ||
-          _state == MonitoringState.monitoreando) {
-        _setState(MonitoringState.monitoreando);
-      }
+      _geofenceSub?.cancel();
+      _geofenceSub = null;
+      _activeVehicleId = null;
+      _distanciasMuestras.clear();
+      _clearAlertState();
       return;
     }
 
@@ -190,7 +190,45 @@ class MonitoringController {
     final vehicleId = vehicleIds.contains('simulacro_global')
         ? 'simulacro_global'
         : vehicleIds.first;
+
+    // Evitar cancelar y re-suscribir en cada tick si seguimos el mismo vehículo.
+    if (vehicleId == _activeVehicleId && _geofenceSub != null) {
+      return;
+    }
+
+    _geofenceSub?.cancel();
+    _geofenceSub = null;
+    _distanciasMuestras.clear();
+    _activeVehicleId = vehicleId;
     _suscribirGeofence(vehicleId);
+  }
+
+  /// Limpia completamente el estado de alerta, notificaciones y watchdog.
+  void _clearAlertState() {
+    _alertWatchdog?.cancel();
+    _alertWatchdog = null;
+    if (_state == MonitoringState.alertando || _yaAlertado) {
+      _notifSvc.cancelarAlertas();
+    }
+    _yaAlertado = false;
+    distanciaActual = null;
+    radioActual = null;
+    if (_state == MonitoringState.alertando) {
+      _setState(MonitoringState.monitoreando, forceEmit: true);
+      debugPrint('[MonitoringController] Alerta limpiada');
+    }
+  }
+
+  /// Reinicia el watchdog de seguridad mientras haya una alerta activa.
+  void _armAlertWatchdog() {
+    _alertWatchdog?.cancel();
+    _alertWatchdog = Timer(_alertWatchdogTimeout, () {
+      debugPrint(
+        '[MonitoringController] Watchdog: sin actualizaciones por '
+        '${_alertWatchdogTimeout.inSeconds}s → limpiando alerta',
+      );
+      _clearAlertState();
+    });
   }
 
   /// Suscribe al stream de geofence para el vehículo dado.
@@ -215,8 +253,14 @@ class MonitoringController {
 
   /// Procesa cada evento de geofencing.
   void _onGeofenceEvent(GeofenceEvent event) {
+    // Si la emergencia desapareció o el dato quedó obsoleto, limpiar de inmediato
+    if (event.emergencyLocation == null) {
+      _clearAlertState();
+      return;
+    }
+
     final isBroadcastSim =
-        event.emergencyLocation?.id.startsWith('broadcast_sim_') ?? false;
+        event.emergencyLocation!.id.startsWith('broadcast_sim_');
 
     // Guard: para emergencias normales, esperar posición real del conductor;
     // para simulacro global (broadcast), alertar a cualquier usuario conectado
@@ -270,9 +314,10 @@ class MonitoringController {
         titulo: '🚨 Vía Libre — Emergencia cercana',
         cuerpo:
             'Vehículo de emergencia a ${distancia.toStringAsFixed(0)} m. '
-            'Cede el paso.',
+            'Muévete a la derecha y cede el paso.',
       );
       _yaAlertado = true;
+      _armAlertWatchdog();
       _setState(MonitoringState.alertando, forceEmit: true);
       debugPrint(
         '[MonitoringController] ALERTA → ${distancia.toStringAsFixed(0)} m '
@@ -282,12 +327,7 @@ class MonitoringController {
     }
 
     if (result.limpiar) {
-      _notifSvc.cancelarAlertas();
-      _yaAlertado = false;
-      distanciaActual = null;
-      radioActual = null;
-      _setState(MonitoringState.monitoreando);
-      debugPrint('[MonitoringController] Alerta limpiada');
+      _clearAlertState();
       return;
     }
 
@@ -299,19 +339,17 @@ class MonitoringController {
         titulo: '🚨 Vía Libre — Emergencia cercana',
         cuerpo:
             'Vehículo de emergencia a ${distancia.toStringAsFixed(0)} m. '
-            'Cede el paso.',
+            'Muévete a la derecha y cede el paso.',
       );
       _yaAlertado = true;
+      _armAlertWatchdog();
       _setState(MonitoringState.alertando, forceEmit: true);
     } else if (enRadio && _yaAlertado && _state == MonitoringState.alertando) {
       // Emitir actualización de distancia para refrescar el AlertOverlay en tiempo real
+      _armAlertWatchdog();
       _setState(MonitoringState.alertando, forceEmit: true);
     } else if (!enRadio && _state == MonitoringState.alertando) {
-      _notifSvc.cancelarAlertas();
-      _yaAlertado = false;
-      distanciaActual = null;
-      radioActual = null;
-      _setState(MonitoringState.monitoreando);
+      _clearAlertState();
     }
   }
 

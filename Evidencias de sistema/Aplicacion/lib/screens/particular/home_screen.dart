@@ -534,13 +534,20 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
               markers: Set<Marker>.of(_markers.values),
             ),
 
-            if (_alertaActiva)
-              AlertOverlay(
-                activo: _alertaActiva,
-                nivel: _nivelAlerta,
-                distanciaMetros: _distanciaAlerta,
-                radioMetros: _radioAlerta,
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                ignoring: !_alertaActiva,
+                child: AlertOverlay(
+                  activo: _alertaActiva,
+                  nivel: _nivelAlerta,
+                  distanciaMetros: _distanciaAlerta,
+                  radioMetros: _radioAlerta,
+                ),
               ),
+            ),
 
             // Panel de estado de permisos — siempre visible en la parte inferior
             Positioned(
@@ -585,10 +592,17 @@ class _HomeParticularScreenState extends State<HomeParticularScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    _alertaActiva ? 'Alerta activa' : 'Sin emergencias cercanas',
-                    style: tt.titleMedium,
+                    _alertaActiva ? 'Alerta activa — Muévete a la derecha' : 'Sin emergencias cercanas',
+                    style: tt.titleMedium?.copyWith(
+                      fontWeight: _alertaActiva ? FontWeight.w800 : null,
+                    ),
                   ),
-                  Text('Vigilancia en tiempo real activada', style: tt.bodyMedium),
+                  Text(
+                    _alertaActiva
+                        ? 'Oríllate a la derecha y cede el paso al vehículo de emergencia'
+                        : 'Vigilancia en tiempo real activada',
+                    style: tt.bodyMedium,
+                  ),
                 ],
               ),
             ),
